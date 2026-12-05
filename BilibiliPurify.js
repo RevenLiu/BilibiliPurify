@@ -2,13 +2,21 @@
 // @name         Bilibili Purify
 // @name:zh-CN   Bilibili纯粹化
 // @namespace    https://github.com/RevenLiu
-// @version      2.0.14
+// @version      2.0.15
 // @description  一个用于Bilibili平台的篡改猴脚本。以一种直接的方式抵抗商业化平台对人类大脑的利用。包含重定向首页、隐藏广告、隐藏推荐视频、隐藏评论区等功能，削弱平台/媒体对你心理的操控，恢复你对自己注意力和思考的主导权。
 // @author       RevenLiu
 // @license      MIT
+// Copyright (c) 2025 Reven
+// https://github.com/RevenLiu/BilibiliPurify
+//
+// 本项目采用 MIT 许可证发布。使用、修改和再分发请遵守
+// LICENSE 文件中的许可条款。
+// 为尊重原作者及方便用户追溯项目来源，衍生版本请保留
+// 原始版权声明、作者信息及原项目链接；修改者可注明：
+// RevenLiu (modified by 你的名字)
 // @icon         https://raw.githubusercontent.com/RevenLiu/BilibiliPurify/main/Icon.png
 // @homepage     https://github.com/RevenLiu/BilibiliPurify
-// @supportURL   https://github.com/RevenLiu/BilibiliPurify/issues 
+// @supportURL   https://github.com/RevenLiu/BilibiliPurify/issues
 // @match        https://www.bilibili.com/
 // @match        https://www.bilibili.com/?*
 // @match        https://www.bilibili.com/*
@@ -32,6 +40,22 @@
 
 (function() {
     'use strict';
+
+    const __AUTHOR__   = 'RevenLiu';
+    const __HOMEPAGE__ = 'https://github.com/RevenLiu/BilibiliPurify';
+    const __LICENSE__  = 'MIT';
+    const __VERSION__  = '2.0.15';
+
+    
+    try {
+        console.info(
+            `%c Bilibili 纯粹化 %c ${__VERSION__} · ${__AUTHOR__} `,
+            'background:#00a1d6;color:#fff;border-radius:3px 0 0 3px;padding:2px 4px;font-weight:bold;',
+            'background:#e7f5fb;color:#0a5b76;border-radius:0 3px 3px 0;padding:2px 4px;',
+            `\n${__HOMEPAGE__} · ${__LICENSE__} License`
+        );
+    } catch (e) {
+    }
 
     // 首页重定向逻辑
     if (window.location.hostname === 'www.bilibili.com' && window.location.pathname === '/') {
