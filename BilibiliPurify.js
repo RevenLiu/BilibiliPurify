@@ -2,7 +2,7 @@
 // @name         Bilibili Purify
 // @name:zh-CN   Bilibili纯粹化
 // @namespace    https://github.com/RevenLiu
-// @version      2.0.15
+// @version      2.1.0
 // @description  一个用于Bilibili平台的篡改猴脚本。以一种直接的方式抵抗商业化平台对人类大脑的利用。包含重定向首页、隐藏广告、隐藏推荐视频、隐藏评论区等功能，削弱平台/媒体对你心理的操控，恢复你对自己注意力和思考的主导权。
 // @author       RevenLiu
 // @license      MIT
@@ -33,6 +33,7 @@
 // @match        https://member.bilibili.com/*
 // @grant        GM_addStyle
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      www.bilibili.com
 // @connect      live.bilibili.com
 // @run-at       document-start
@@ -44,7 +45,7 @@
     const __AUTHOR__   = 'RevenLiu';
     const __HOMEPAGE__ = 'https://github.com/RevenLiu/BilibiliPurify';
     const __LICENSE__  = 'MIT';
-    const __VERSION__  = '2.0.15';
+    const __VERSION__  = '2.1.0';
 
     
     try {
@@ -56,6 +57,52 @@
         );
     } catch (e) {
     }
+
+    // 搜索页顶部栏初始化竞态修复：
+    // B 站搜索页通过 <script async src="...bili-header.umd.js" onload="initializeHeader()">
+    // 加载顶栏脚本，而 initializeHeader 定义在紧随其后的内联 <script> 中。
+    // 若异步脚本先执行完，onload 会在 initializeHeader 定义前触发，导致
+    // ReferenceError 且顶栏不再初始化。这里提前挂一个占位函数，待页面内联脚本
+    // 定义真正的 initializeHeader 后再调用它。
+    (function fixSearchHeaderInitRace() {
+        if (window.location.hostname !== 'search.bilibili.com') return;
+
+        const pageWindow = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
+        if (typeof pageWindow.initializeHeader === 'function') return;
+
+        let handled = false;
+        const pendingInitializeHeader = function() {
+            if (handled) return;
+            handled = true;
+
+            const callRealInitializeHeader = () => {
+                const realInitializeHeader = pageWindow.initializeHeader;
+                if (typeof realInitializeHeader === 'function' && realInitializeHeader !== pendingInitializeHeader) {
+                    realInitializeHeader();
+                    return true;
+                }
+                return false;
+            };
+
+            const retryUntilRealFunction = () => {
+                if (callRealInitializeHeader()) return;
+                let retries = 0;
+                const timer = setInterval(() => {
+                    if (callRealInitializeHeader() || ++retries > 50) {
+                        clearInterval(timer);
+                    }
+                }, 20);
+            };
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', retryUntilRealFunction, { once: true });
+            } else {
+                retryUntilRealFunction();
+            }
+        };
+
+        pageWindow.initializeHeader = pendingInitializeHeader;
+    })();
 
     // 首页重定向逻辑
     if (window.location.hostname === 'www.bilibili.com' && window.location.pathname === '/') {
@@ -252,6 +299,8 @@
         'div.bili-100-bg',
         //搜索页百大特殊金人
         'img.bili-100-img',
+        //搜索页大块品牌广告
+        'div.brand-ad-pic-card',
 
 
         //番剧页评分及数值信息
@@ -583,6 +632,16 @@
             --bili-purify-overlay: rgba(255, 255, 255, 0.95);
             --bili-purify-dialog-shadow: rgba(0, 0, 0, 0.15);
             --bili-purify-toggle-label: #61666d;
+            --bp-menu-bg: #ffffff;
+            --bp-menu-border: #e3e5e7;
+            --bp-menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+            --bp-menu-item-hover: #f4f6f8;
+            --bp-menu-desc: #8a9099;
+            --bp-switch-off: #c9ccd0;
+            --bp-switch-on: #00aeec;
+            --bp-trigger-hover: rgba(0, 0, 0, 0.05);
+            --bp-trigger-active-bg: rgba(0, 174, 236, 0.1);
+            --bp-dialog-overlay: rgba(0, 0, 0, 0.45);
         }
 
         [data-theme='dark'] {
@@ -596,6 +655,16 @@
             --bili-purify-overlay: rgba(24, 25, 28, 0.95);
             --bili-purify-dialog-shadow: rgba(0, 0, 0, 0.5);
             --bili-purify-toggle-label: #9499a0;
+            --bp-menu-bg: #232529;
+            --bp-menu-border: #35373c;
+            --bp-menu-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+            --bp-menu-item-hover: #2c2f34;
+            --bp-menu-desc: #858b94;
+            --bp-switch-off: #4a4d53;
+            --bp-switch-on: #00aeec;
+            --bp-trigger-hover: rgba(255, 255, 255, 0.08);
+            --bp-trigger-active-bg: rgba(0, 174, 236, 0.16);
+            --bp-dialog-overlay: rgba(0, 0, 0, 0.6);
         }
 
         /* 搜索页视频封面遮罩层 */
@@ -639,180 +708,327 @@
             background: #40c5f1;
         }
         
-        /* 封面模糊切换按钮样式 */
-        .blur-toggle-container {
+        /* 搜索页防护配置菜单 */
+        .bp-config-container {
             display: flex;
             align-items: center;
             margin-left: auto;
             padding: 0 16px;
+            list-style: none;
         }
 
-        .blur-toggle-button {
-            display: flex;
+        .bp-config-trigger {
+            display: inline-flex;
             align-items: center;
+            gap: 6px;
+            height: 32px;
+            padding: 0 12px;
             background: transparent;
-            border: none;
-            cursor: pointer;
-            padding: 6px 12px;
-            border-radius: 20px;
-            transition: background-color 0.2s ease;
+            border: 1px solid transparent;
+            border-radius: 16px;
+            color: var(--bili-purify-toggle-label);
+            font-size: 14px;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            cursor: pointer;
+            transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
         }
 
-        .blur-toggle-button:hover {
-            background-color: rgba(0, 0, 0, 0.05);
+        .bp-config-trigger:hover {
+            background-color: var(--bp-trigger-hover);
         }
 
-        .blur-toggle-inner {
+        .bp-config-trigger.open {
+            background-color: var(--bp-trigger-active-bg);
+            color: #00aeec;
+            border-color: rgba(0, 174, 236, 0.25);
+        }
+
+        .bp-config-trigger:focus-visible {
+            outline: 2px solid #00aeec;
+            outline-offset: 2px;
+        }
+
+        .bp-config-trigger-icon {
+            width: 16px;
+            height: 16px;
+            flex: none;
+        }
+
+        .bp-config-trigger-label {
+            user-select: none;
+            white-space: nowrap;
+        }
+
+        .bp-config-chevron {
+            width: 14px;
+            height: 14px;
+            flex: none;
+            transition: transform 0.2s ease;
+            opacity: 0.75;
+        }
+
+        .bp-config-trigger.open .bp-config-chevron {
+            transform: rotate(180deg);
+            opacity: 1;
+        }
+
+        .bp-config-menu {
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: 1000;
+            width: 304px;
+            max-width: calc(100vw - 16px);
+            box-sizing: border-box;
+            background: var(--bp-menu-bg);
+            border: 1px solid var(--bp-menu-border);
+            border-radius: 12px;
+            box-shadow: var(--bp-menu-shadow);
+            color: var(--bili-purify-text-main);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            overflow: hidden;
+            opacity: 0;
+            visibility: hidden;
+            transform: translateY(-6px) scale(0.98);
+            transform-origin: top right;
+            transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
+        }
+
+        .bp-config-menu.open {
+            opacity: 1;
+            visibility: visible;
+            transform: translateY(0) scale(1);
+        }
+
+        .bp-config-menu-header {
+            padding: 14px 16px 11px;
+            border-bottom: 1px solid var(--bp-menu-border);
+        }
+
+        .bp-config-menu-title {
             display: flex;
             align-items: center;
             gap: 8px;
-        }
-
-        .blur-toggle-label {
+            margin: 0;
             font-size: 14px;
-            color: var(--bili-purify-toggle-label) !important;
-            user-select: none;
+            font-weight: 600;
+            line-height: 1.4;
+            color: var(--bili-purify-text-main);
         }
 
-        .blur-toggle-switch {
+        .bp-config-menu-title-dot {
+            width: 4px;
+            height: 14px;
+            border-radius: 2px;
+            background: #00aeec;
+            flex: none;
+        }
+
+        .bp-config-menu-subtitle {
+            margin: 4px 0 0 12px;
+            font-size: 12px;
+            line-height: 1.5;
+            color: var(--bp-menu-desc);
+        }
+
+        .bp-config-menu-body {
+            padding: 8px;
+        }
+
+        .bp-config-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 10px 10px;
+            border-radius: 8px;
+            transition: background-color 0.16s ease;
+        }
+
+        .bp-config-item:hover {
+            background: var(--bp-menu-item-hover);
+        }
+
+        .bp-config-item-info {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            min-width: 0;
+        }
+
+        .bp-config-item-label {
+            font-size: 13px;
+            font-weight: 500;
+            line-height: 1.4;
+            color: var(--bili-purify-text-main);
+        }
+
+        .bp-config-item-desc {
+            font-size: 11.5px;
+            line-height: 1.45;
+            color: var(--bp-menu-desc);
+        }
+
+        .bp-config-switch {
             position: relative;
-            width: 40px;
+            flex: none;
+            width: 38px;
             height: 22px;
-            background-color: #c9ccd0;
+            padding: 0;
+            border: none;
             border-radius: 11px;
-            transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            background-color: var(--bp-switch-off);
+            cursor: pointer;
+            transition: background-color 0.25s cubic-bezier(0.4, 0, 0.2, 1);
         }
 
-        .blur-toggle-switch::after {
+        .bp-config-switch::after {
             content: '';
             position: absolute;
             top: 2px;
             left: 2px;
             width: 18px;
             height: 18px;
-            background-color: white;
+            background-color: #ffffff;
             border-radius: 50%;
-            transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+            transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
         }
 
-        .blur-toggle-switch.active {
-            background-color: #00aeec;
+        .bp-config-switch.active {
+            background-color: var(--bp-switch-on);
         }
 
-        .blur-toggle-switch.active::after {
-            transform: translateX(18px);
+        .bp-config-switch.active::after {
+            transform: translateX(16px);
+        }
+
+        .bp-config-switch:focus-visible {
+            outline: 2px solid #00aeec;
+            outline-offset: 2px;
+        }
+
+        .bp-config-menu-footer {
+            padding: 9px 16px 11px;
+            border-top: 1px solid var(--bp-menu-border);
+            font-size: 11.5px;
+            line-height: 1.5;
+            color: var(--bp-menu-desc);
+            background: var(--bp-menu-item-hover);
         }
 
         /* 确认对话框样式 */
-        .blur-toggle-dialog-overlay {
+        .bp-confirm-overlay {
             position: fixed !important;
             top: 0 !important;
             left: 0 !important;
             width: 100vw !important;
             height: 100vh !important;
-            background-color: rgba(0, 0, 0, 0);
+            box-sizing: border-box;
+            padding: 16px;
             display: flex !important;
             align-items: center !important;
             justify-content: center !important;
-            z-index: 10000 !important;
-            transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            z-index: 10080 !important;
             margin: 0 !important;
-            padding: 0 !important;
+            background-color: rgba(0, 0, 0, 0);
+            transition: background-color 0.22s ease;
         }
 
-        .blur-toggle-dialog-overlay.show {
-            background-color: rgba(0, 0, 0, 0.6);
+        .bp-confirm-overlay.show {
+            background-color: var(--bp-dialog-overlay);
         }
 
-        .blur-toggle-dialog-overlay.closing {
+        .bp-confirm-overlay.closing {
             background-color: rgba(0, 0, 0, 0);
         }
 
-        .blur-toggle-dialog-overlay.closing .blur-toggle-dialog {
-            transform: scale(0.9);
-            opacity: 0;
-        }
-
-        .blur-toggle-dialog {
-            background: var(--bili-purify-bg);
-            border-radius: 6px; box-shadow: 0 8px 32px var(--bili-purify-dialog-shadow);
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-            max-width: 450px; width: 90%;
-            width: 90%;
-            transform: scale(0.9);
-            opacity: 0;
-            transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+        .bp-confirm-dialog {
+            width: min(380px, calc(100vw - 32px));
+            box-sizing: border-box;
+            background: var(--bp-menu-bg);
+            border: 1px solid var(--bp-menu-border);
+            border-radius: 14px;
+            box-shadow: var(--bp-menu-shadow);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            overflow: hidden;
+            opacity: 0;
+            transition: opacity 0.2s ease;
         }
 
-        .blur-toggle-dialog-overlay.show .blur-toggle-dialog {
-            transform: scale(1);
+        .bp-confirm-overlay.show .bp-confirm-dialog {
             opacity: 1;
         }
 
-        .blur-toggle-dialog-content {
-            padding: 32px 24px 24px;
+        .bp-confirm-overlay.closing .bp-confirm-dialog {
+            opacity: 0;
         }
 
-        .blur-toggle-dialog-title {
-            margin: 0 0 12px;
-            font-size: 20px;
+        .bp-confirm-body {
+            padding: 22px 22px 16px;
+        }
+
+        .bp-confirm-title {
+            margin: 0 0 8px;
+            font-size: 16px;
             font-weight: 600;
+            line-height: 1.45;
             color: var(--bili-purify-text-main);
-            opacity: 0;
-            animation: fadeInText 0.4s cubic-bezier(0.4, 0, 0.2, 1) 0.1s forwards;
         }
 
-        .blur-toggle-dialog-message {
-            margin: 0 0 24px;
-            font-size: 15px;
+        .bp-confirm-message {
+            margin: 0;
+            font-size: 13px;
+            line-height: 1.65;
             color: var(--bili-purify-text-sub);
-            line-height: 1.6;
-            opacity: 0;
-            animation: fadeInText 0.4s cubic-bezier(0.4, 0, 0.2, 1) 0.2s forwards;
         }
 
-        .blur-toggle-dialog-buttons {
+        .bp-confirm-actions {
             display: flex;
-            gap: 12px;
             justify-content: flex-end;
-            opacity: 0;
-            animation: fadeInText 0.4s cubic-bezier(0.4, 0, 0.2, 1) 0.3s forwards;
+            gap: 10px;
+            padding: 0 22px 20px;
         }
 
-        .blur-toggle-dialog-btn {
-            padding: 10px 24px;
-            border: none;
-            border-radius: 6px;
-            font-size: 14px;
+        .bp-confirm-btn {
+            height: 34px;
+            padding: 0 16px;
+            border: 1px solid transparent;
+            border-radius: 8px;
+            font-size: 13px;
             font-weight: 500;
+            font-family: inherit;
             cursor: pointer;
-            transition: all 0.2s ease;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
         }
 
-        .blur-toggle-dialog-btn-cancel {
-            background-color: var(--bili-purify-btn-cancel-bg);
+        .bp-confirm-btn:active {
+            transform: scale(0.97);
+        }
+
+        .bp-confirm-btn:focus-visible {
+            outline: 2px solid #00aeec;
+            outline-offset: 2px;
+        }
+
+        .bp-confirm-btn-cancel {
+            background-color: transparent;
+            border-color: var(--bp-menu-border);
             color: var(--bili-purify-text-sub);
         }
 
-        .blur-toggle-dialog-btn-cancel:hover {
-            background-color: var(--bili-purify-btn-cancel-hover);
+        .bp-confirm-btn-cancel:hover {
+            background-color: var(--bp-menu-item-hover);
+            color: var(--bili-purify-text-main);
         }
 
-        .blur-toggle-dialog-btn-confirm {
+        .bp-confirm-btn-confirm {
             background-color: #00aeec;
-            color: white;
+            color: #ffffff;
         }
 
-        .blur-toggle-dialog-btn-confirm:hover {
-            background-color: #40c5f1;
-        }
-
-        .blur-toggle-dialog-btn:active {
-            transform: scale(0.96);
+        .bp-confirm-btn-confirm:hover {
+            background-color: #33bff0;
         }
 
         @keyframes fadeInText {
@@ -858,15 +1074,6 @@
         min = Math.ceil(min);
         max = Math.floor(max);
         return Math.floor(Math.random() * (max - min + 1)) + min;
-    }
-
-    // 辅助函数 - 标准化字符格式
-    function normalizeText(str) {
-    if (!str) return '';
-    return str
-        .toLowerCase()
-        .normalize('NFKC')                   // 统一全角半角
-        .replace(/[\s\-_]+/g, '')            // 去掉空格/下划线/横线等分隔符
     }
 
     /**
@@ -1686,9 +1893,13 @@
         const texts = document.querySelectorAll("div.count-text");
         if(!texts) return;
         texts.forEach(text => {
-            if(text.textContent.trim() == "粉丝") {text.parentElement.style.setProperty('display', 'none', 'important');
-            text.parentElement.parentElement.style.display = 'flex';
-            text.parentElement.parentElement.style.justifyContent = 'space-around';}
+            const countBox = text.parentElement;
+            const panel = countBox?.parentElement;
+            if (text.textContent.trim() == "粉丝" && countBox && panel) {
+                countBox.style.setProperty('display', 'none', 'important');
+                panel.style.display = 'flex';
+                panel.style.justifyContent = 'space-around';
+            }
         })
     }
 
@@ -1707,7 +1918,12 @@
         });
     }
 
-    startHeaderObserver();
+    // 延后到 DOMContentLoaded，避免在 HTML 解析阶段监听全页面 DOM 变化
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startHeaderObserver, { once: true });
+    } else {
+        startHeaderObserver();
+    }
     // ====        ====
 
     
@@ -1986,12 +2202,33 @@
         const hiddenVideos = new Set(); // 记录已隐藏的视频
         const blurredCovers = new Set(); // 记录已添加模糊遮罩的封面
         const unblurredCovers = new Set(); // 记录用户已手动显示的封面
-        let isCoversBLurred = true; // 封面模糊开关，默认开启
+        let isCoversBLurred = true; // 封面模糊开关，默认开启（仅本次页面有效，不持久化）
+        const HIDE_COURSE_STORAGE_KEY = 'bp_search_hide_course_cards';
+
+        // 读取/保存“隐藏所有课程视频卡片”开关（默认开启）
+        function loadHideCourseSetting() {
+            try {
+                const stored = window.localStorage.getItem(HIDE_COURSE_STORAGE_KEY);
+                if (stored === null) return true;
+                return stored !== 'false';
+            } catch (e) {
+                return true;
+            }
+        }
+
+        function saveHideCourseSetting(enabled) {
+            try {
+                window.localStorage.setItem(HIDE_COURSE_STORAGE_KEY, enabled ? 'true' : 'false');
+            } catch (e) {}
+        }
+
+        let hideCourseVideosEnabled = loadHideCourseSetting(); // 隐藏课程视频卡片，默认开启且持久化
         const pendingVideos = new Set(); // 可能的算法推荐视频
         const allRequestInstances = new Set(); // 发起的网络请求
         let currentSearchKeyword = "";
         const URL_CHANGE_EVENT = 'bp-url-change'; // 自定义的url更新事件
         let lastHref = location.href; // 变更前url存储
+        let searchGeneration = 0; // 搜索状态代际，防止旧请求回调影响新搜索
 
         // 包裹原生 pushState / replaceState 调用后手动派发事件
         function wrapHistoryMethod(type) {
@@ -2013,18 +2250,29 @@
 
         // url变更后行为
         function handleUrlChange() {
-        if (location.href === lastHref) return; // 防止重复处理
-        lastHref = location.href;
-        //console.log("url变啦!")
-        if(allRequestInstances.size>=1){
-            allRequestInstances.forEach(requestInstance => {
-                requestInstance.abort();
-                console.log("[Bilibili纯粹化] 已停止之前的网络请求");
-            })
+            if (location.href === lastHref) return; // 防止重复处理
+            lastHref = location.href;
+            searchGeneration++;
+            //console.log("url变啦!")
+            if (allRequestInstances.size >= 1) {
+                allRequestInstances.forEach(requestInstance => {
+                    try {
+                        requestInstance.abort();
+                    } catch (e) {}
+                    console.log("[Bilibili纯粹化] 已停止之前的网络请求");
+                });
+            }
+            allRequestInstances.clear();
+
+            // 清空状态，等待 DOM/页面数据更新后按新关键词重新判定
+            // 旧卡片保持隐藏，避免新关键词下未判定的旧结果短暂露出
+            hiddenVideos.clear();
+            pendingVideos.clear();
+            document.querySelectorAll('.video-list > *').forEach(video => {
+                video.removeAttribute('data-checked');
+                video.removeAttribute('data-bp-search-resolved');
+            });
         }
-        pendingVideos.clear();
-        allRequestInstances.clear();
-    }
 
         // 当视频被添加到 pendingVideos 时，触发 pendingVideoAdded 事件
         function addPendingVideo(video) {
@@ -2034,164 +2282,688 @@
             }
         }
 
-        //根据视频元素构建视频URL
-        function buildUrlForTags(video){
-            const videoLinkTag = video.querySelector('a')
-            if(!videoLinkTag) return;
-            let videoUrl = videoLinkTag.href;
-            if(videoUrl.includes("m.bilibili.com")){
-                videoUrl.replace("m.bilibili.com","www.bilibili.com");
+        // ---------- 搜索页相关性判断辅助（调试模式：控制台设置 window.__BP_DEBUG_SEARCH__ = true） ----------
+        const SEARCH_FIELD_WEIGHTS = {
+            title: 1,
+            tags: 0.9,
+            description: 0.6,
+            author: 0.4,
+            category: 0.35,
+            bio: 0.3
+        };
+        const SEARCH_HIT_COLUMN_FIELDS = {
+            title: 'title',
+            tag: 'tags',
+            tags: 'tags',
+            description: 'description',
+            author: 'author',
+            uname: 'author',
+            cate_name: 'category',
+            typename: 'category',
+            bio: 'bio'
+        };
+        const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+        const LATIN_DIGIT_CHAR_RE = /[A-Za-z0-9]/;
+
+        function isSearchDebugEnabled() {
+            try {
+                return !!(
+                    (typeof unsafeWindow !== 'undefined' && unsafeWindow.__BP_DEBUG_SEARCH__) ||
+                    (typeof window !== 'undefined' && window.__BP_DEBUG_SEARCH__)
+                );
+            } catch (e) {
+                return false;
             }
-            return videoUrl;
         }
 
-        //智能提取关键词
-        function smartTokenize(keyword) {
-            keyword = keyword.trim();
-            if (!keyword) return [];
+        function searchDebug(reason, detail) {
+            if (!isSearchDebugEnabled()) return;
+            try {
+                console.log(`[Bilibili纯粹化-调试][搜索] ${reason}`, detail || '');
+            } catch (e) {}
+        }
 
-            // 如果用户自己打了空格，那我们就尊重空格拆法
-            if (/\s/.test(keyword)) {
-                return keyword.split(/\s+/).filter(Boolean);
+        function getCurrentSearchKeyword() {
+            try {
+                return new URL(window.location.href).searchParams.get('keyword') || '';
+            } catch (e) {
+                return '';
             }
+        }
 
-            const hasChinese = /[\u4e00-\u9fa5]/.test(keyword);
-            const hasLatinDigit = /[a-zA-Z0-9]/.test(keyword);
+        function stripHtml(str) {
+            return String(str == null ? '' : str).replace(/<[^>]*>/g, ' ');
+        }
 
-            // 只英文/数字：整体作为一个token
-            if (!hasChinese && hasLatinDigit) {
-                return [keyword];
-            }
+        function cleanText(str) {
+            return String(str == null ? '' : str).replace(/\s+/g, ' ').trim();
+        }
 
-            // 只中文：用整串 + 二字滑窗做token
-            if (hasChinese && !hasLatinDigit) {
-                const s = keyword.replace(/\s+/g, '');
-                if (s.length <= 2) return [s]; // 太短就不拆
-                const tokens = [s];
-                for (let i = 0; i < s.length - 1; i++) {
-                    tokens.push(s.slice(i, i + 2));
-                }
-                return tokens;
-            }
+        function normalizeCompact(str) {
+            return stripHtml(str)
+                .normalize('NFKC')
+                .toLowerCase()
+                .replace(/[\u200b-\u200d\ufeff]/g, '')
+                .replace(/[\s\-_]+/g, '');
+        }
 
-            // 混合中文 + 英文/数字：按字符类型分段
-            const tokens = [];
-            let current = '';
+        function splitByScript(str) {
+            const runs = [];
             let currentType = null;
-
-            const getType = ch => {
-                if (/[\u4e00-\u9fa5]/.test(ch)) return 'C';          // Chinese
-                if (/[a-zA-Z0-9]/.test(ch)) return 'L';              // Latin/digit
-                return 'O';                                          // other符号
+            let currentText = '';
+            const flush = () => {
+                if (currentText) runs.push({ type: currentType, text: currentText });
+                currentText = '';
+                currentType = null;
             };
-
-            for (const ch of keyword) {
-                const t = getType(ch);
-                if (t === 'O') {
-                    // 符号：当作分隔
-                    if (current) {
-                        tokens.push(current);
-                        current = '';
-                        currentType = null;
-                    }
+            for (const ch of String(str || '')) {
+                let type = null;
+                if (CJK_CHAR_RE.test(ch)) type = 'cjk';
+                else if (LATIN_DIGIT_CHAR_RE.test(ch)) type = 'latin';
+                if (!type) {
+                    flush();
                     continue;
                 }
-                if (!currentType || t === currentType) {
-                    current += ch;
-                    currentType = t;
-                } else {
-                    tokens.push(current);
-                    current = ch;
-                    currentType = t;
+                if (type !== currentType) {
+                    flush();
+                    currentType = type;
+                }
+                currentText += ch;
+            }
+            flush();
+            return runs;
+        }
+
+        let zhWordSegmenter = null;
+        try {
+            if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+                zhWordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+            }
+        } catch (e) {
+            zhWordSegmenter = null;
+        }
+
+        function segmentCjkText(text) {
+            const raw = cleanText(text);
+            if (!raw) return [];
+            // 过短的中文串不再拆分
+            if (raw.length <= 2) return [raw];
+
+            // 仅用于生成子词的虚词清理，不影响整串 phrase 匹配
+            const cleaned = raw.replace(/[的了和与之在是呀啊吗呢吧哦么]/g, '');
+            const source = cleaned.length >= 2 ? cleaned : raw;
+
+            let segments = [];
+            if (zhWordSegmenter) {
+                try {
+                    for (const seg of zhWordSegmenter.segment(source)) {
+                        if (seg && seg.isWordLike && seg.segment) {
+                            segments.push(seg.segment);
+                        }
+                    }
+                } catch (e) {
+                    segments = [];
                 }
             }
-            if (current) tokens.push(current);
 
-            return tokens.filter(Boolean);
+            const words = [];
+            let singleBuffer = '';
+            const flushSingles = () => {
+                if (singleBuffer.length >= 2) {
+                    words.push(singleBuffer);
+                    // 连续单字过长时补充二字片段
+                    if (singleBuffer.length > 2) {
+                        for (let i = 0; i < singleBuffer.length - 1; i++) {
+                            words.push(singleBuffer.slice(i, i + 2));
+                        }
+                    }
+                }
+                singleBuffer = '';
+            };
+
+            for (const part of segments) {
+                if (part.length === 1) {
+                    singleBuffer += part;
+                } else {
+                    flushSingles();
+                    words.push(part);
+                }
+            }
+            flushSingles();
+
+            if (!words.length) {
+                for (let i = 0; i < source.length - 1; i++) {
+                    words.push(source.slice(i, i + 2));
+                }
+            }
+            return words;
+        }
+
+        function addLatinWordTokens(runText, tokenSet) {
+            const text = String(runText || '');
+            if (!text) return;
+            const lowerWhole = text.toLowerCase();
+            if (lowerWhole) tokenSet.add(lowerWhole);
+            const split = text
+                .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+                .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+                .replace(/([A-Za-z])([0-9])/g, '$1 $2')
+                .replace(/([0-9])([A-Za-z])/g, '$1 $2');
+            split.split(/[^A-Za-z0-9]+/).forEach(part => {
+                const p = part.toLowerCase();
+                if (p) tokenSet.add(p);
+            });
+        }
+
+        function makeField(text) {
+            const cleaned = cleanText(stripHtml(text));
+            if (!cleaned) return null;
+            const tokens = new Set();
+            splitByScript(cleaned).forEach(run => {
+                if (run.type === 'latin') addLatinWordTokens(run.text, tokens);
+            });
+            return {
+                raw: cleaned,
+                compact: normalizeCompact(cleaned),
+                tokens
+            };
+        }
+
+        function buildQueryTerms(keyword) {
+            const raw = cleanText(keyword);
+            const terms = [];
+            const seen = new Set();
+            const addTerm = (text, kind) => {
+                const compact = normalizeCompact(text);
+                if (!compact || seen.has(compact)) return;
+                seen.add(compact);
+                terms.push({
+                    raw: cleanText(text),
+                    compact,
+                    kind,
+                    hasCJK: CJK_CHAR_RE.test(compact)
+                });
+            };
+
+            if (!raw) return terms;
+            addTerm(raw, 'phrase');
+
+            if (/\s/.test(raw)) {
+                raw.split(/\s+/).filter(Boolean).forEach(part => addTerm(part, 'word'));
+                return terms;
+            }
+
+            const runs = splitByScript(raw);
+            const hasCjk = runs.some(run => run.type === 'cjk');
+            const hasLatin = runs.some(run => run.type === 'latin');
+
+            if (hasCjk) {
+                runs.forEach(run => {
+                    if (run.type === 'cjk') {
+                        segmentCjkText(run.text).forEach(word => addTerm(word, 'cjk'));
+                    } else if (run.type === 'latin') {
+                        addTerm(run.text, 'latin');
+                    }
+                });
+            } else if (hasLatin) {
+                // 纯英文/数字：整串已经作为 phrase 加入
+            }
+            return terms;
+        }
+
+        function fieldMatchesTerm(field, term) {
+            if (!field || !field.compact || !term) return false;
+            const t = term.compact;
+            if (term.hasCJK) {
+                return field.compact.includes(t) || field.tokens.has(t);
+            }
+            if (field.tokens.has(t)) return true;
+            if (t.length >= 3 && field.compact.includes(t)) return true;
+            return false;
+        }
+
+        function evaluateSearchRelevance(keyword, meta) {
+            const terms = buildQueryTerms(keyword);
+            const matched = [];
+            const fieldNames = ['title', 'tags', 'description', 'author', 'category', 'bio'];
+            const fields = {};
+            fieldNames.forEach(name => {
+                fields[name] = makeField(meta && meta[name]);
+            });
+
+            if (terms.length) {
+                fieldNames.forEach(name => {
+                    const field = fields[name];
+                    if (!field) return;
+                    terms.forEach(term => {
+                        if (fieldMatchesTerm(field, term)) {
+                            matched.push({
+                                field: name,
+                                term: term.raw,
+                                kind: term.kind,
+                                weight: SEARCH_FIELD_WEIGHTS[name] || 0.3
+                            });
+                        }
+                    });
+                });
+            }
+
+            const rawHitColumns = Array.isArray(meta && meta.hitColumns)
+                ? meta.hitColumns.filter(Boolean)
+                : [];
+            const hitColumns = rawHitColumns.filter(name => !!SEARCH_HIT_COLUMN_FIELDS[name]);
+            const hasHighlight = !!(meta && meta.highlighted);
+            const matchedFields = new Set(matched.map(item => item.field));
+            const hasVerifiedHitColumn = hitColumns.some(name => matchedFields.has(SEARCH_HIT_COLUMN_FIELDS[name]));
+            // 搜索页内置数据标记的真实命中列（title/tag/description/author/cate_name 等）作为强相关性信号
+            const keep = hasHighlight || hitColumns.length > 0 || matched.length > 0;
+
+            let reason = 'HIDE_NO_RELEVANCE';
+            if (hasHighlight) reason = 'KEEP_TITLE_HIGHLIGHT';
+            else if (hitColumns.length > 0) reason = 'KEEP_HIT_COLUMNS';
+            else if (matched.length > 0) reason = 'KEEP_FIELD_MATCH';
+
+            return {
+                keep,
+                reason,
+                matched,
+                hitColumns,
+                hitColumnsVerified: hasVerifiedHitColumn,
+                highlighted: hasHighlight,
+                terms: terms.map(t => t.raw),
+                score: matched.reduce((sum, item) => sum + item.weight, 0)
+            };
+        }
+
+        function getCardTitleEl(video) {
+            return video.querySelector('.bili-video-card__info--tit');
+        }
+
+        function getCardTitleText(video) {
+            const el = getCardTitleEl(video);
+            return el ? cleanText(el.textContent) : '';
+        }
+
+        function getCardAuthorText(video) {
+            const el = video.querySelector('.bili-video-card__info--author');
+            return el ? cleanText(el.textContent) : '';
+        }
+
+        function getCardHighlight(video) {
+            const el = getCardTitleEl(video);
+            if (!el) return false;
+            const marks = el.querySelectorAll('em.keyword, .keyword');
+            for (const mark of marks) {
+                if (cleanText(mark.textContent)) return true;
+            }
+            return false;
+        }
+
+        function resolveAllowedUrl(href) {
+            try {
+                const url = new URL(href, location.href);
+                if (url.hostname === 'm.bilibili.com') url.hostname = 'www.bilibili.com';
+                if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+                if (url.hostname !== 'www.bilibili.com' && url.hostname !== 'live.bilibili.com') return '';
+                return url.href;
+            } catch (e) {
+                return '';
+            }
+        }
+
+        function getCardIdentity(video) {
+            const identity = { bvid: '', roomId: '', cheeseId: '', videoUrl: '' };
+            let firstAllowed = '';
+            let bvidUrl = '';
+            let liveUrl = '';
+            let cheeseUrl = '';
+            const anchors = Array.from(video.querySelectorAll('a[href]'));
+            for (const anchor of anchors) {
+                const href = anchor.href || anchor.getAttribute('href') || '';
+                if (!href) continue;
+                const absolute = resolveAllowedUrl(href);
+                if (!absolute) continue;
+                if (!firstAllowed) firstAllowed = absolute;
+
+                const bvMatch = absolute.match(/\/video\/(BV[0-9A-Za-z]+)/);
+                if (bvMatch && !identity.bvid) {
+                    identity.bvid = bvMatch[1];
+                    if (!bvidUrl) bvidUrl = absolute;
+                }
+                const liveMatch = absolute.match(/live\.bilibili\.com\/(\d+)/);
+                if (liveMatch && !identity.roomId) {
+                    identity.roomId = liveMatch[1];
+                    if (!liveUrl) liveUrl = absolute;
+                }
+                const cheeseMatch = absolute.match(/cheese\/play\/ss(\d+)/);
+                if (cheeseMatch && !identity.cheeseId) {
+                    identity.cheeseId = cheeseMatch[1];
+                    if (!cheeseUrl) cheeseUrl = absolute;
+                }
+            }
+            identity.videoUrl = bvidUrl || liveUrl || cheeseUrl || firstAllowed;
+            return identity;
+        }
+
+        //根据视频元素构建视频URL
+        function buildUrlForTags(video) {
+            return getCardIdentity(video).videoUrl || '';
+        }
+
+        function getPagePinia() {
+            try {
+                if (typeof unsafeWindow !== 'undefined' && unsafeWindow.__pinia) return unsafeWindow.__pinia;
+            } catch (e) {}
+            try {
+                if (typeof window !== 'undefined' && window.__pinia) return window.__pinia;
+            } catch (e) {}
+            return null;
+        }
+
+        function isPiniaAdItem(item) {
+            if (!item || typeof item !== 'object') return false;
+            const type = String(item.type || '');
+            if (/^video_ad/.test(type)) return true;
+            const biz = item.biz_data;
+            if (biz && typeof biz === 'object') {
+                if (biz.ad_content || Number(biz.is_ad_loc) === 1) return true;
+            }
+            return false;
+        }
+
+        function makeTitleAuthorKey(title, author) {
+            const t = normalizeCompact(title);
+            const a = normalizeCompact(author);
+            if (!t && !a) return '';
+            return `${t}|${a}`;
+        }
+
+        function normalizePiniaItem(item) {
+            const rawTitle = String(item && item.title || '');
+            const title = cleanText(stripHtml(rawTitle));
+            const author = cleanText(item && (item.author || item.uname) || '');
+            const rawTags = item && item.tag;
+            const tags = cleanText(Array.isArray(rawTags) ? rawTags.join(',') : (rawTags || ''));
+            const description = cleanText(item && item.description || '');
+            const category = cleanText([
+                item && item.cate_name,
+                item && item.typename
+            ].filter(Boolean).join(' '));
+            const hitColumns = Array.isArray(item && item.hit_columns)
+                ? item.hit_columns.filter(Boolean)
+                : [];
+            const highlighted = /<em[^>]*class=["'][^"']*\bkeyword\b/i.test(rawTitle) ||
+                /<em[^>]*\bkeyword\b/i.test(rawTitle);
+            return {
+                bvid: String(item && item.bvid || ''),
+                type: String(item && item.type || ''),
+                id: item && item.id != null ? String(item.id) : '',
+                roomid: item && item.roomid ? String(item.roomid) : '',
+                arcurl: String(item && item.arcurl || ''),
+                title,
+                rawTitle,
+                tags,
+                description,
+                category,
+                author,
+                hitColumns,
+                highlighted,
+                isAd: isPiniaAdItem(item)
+            };
+        }
+
+        let piniaIndexCache = null;
+
+        function getPiniaResultState(pinia) {
+            try {
+                const response = pinia && pinia.searchResponse && pinia.searchResponse.searchAllResponse;
+                const result = response && response.result;
+                if (!response || !Array.isArray(result)) return null;
+                const firstGroup = result.find(group => group && Array.isArray(group.data) && group.data.length);
+                const firstItem = firstGroup ? firstGroup.data[0] : null;
+                const signature = [
+                    response.seid != null ? String(response.seid) : '',
+                    response.numResults != null ? String(response.numResults) : '',
+                    result.length,
+                    result.map(group => group && Array.isArray(group.data) ? group.data.length : 0).join('.'),
+                    firstItem ? String(firstItem.bvid || firstItem.id || '') : '',
+                    firstItem ? String(firstItem.title || '') : ''
+                ].join('|');
+                return { result, signature };
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function buildPiniaIndex(result, keyword) {
+            const index = {
+                keyword,
+                byBvid: new Map(),
+                byRoomId: new Map(),
+                byCheeseId: new Map(),
+                byTitleAuthor: new Map()
+            };
+            if (!Array.isArray(result)) return index;
+
+            result.forEach(group => {
+                const data = group && Array.isArray(group.data) ? group.data : [];
+                data.forEach(item => {
+                    if (!item || typeof item !== 'object') return;
+                    const meta = normalizePiniaItem(item);
+                    if (!meta.title && !meta.bvid && !meta.isAd && !meta.id) return;
+                    if (meta.bvid) index.byBvid.set(meta.bvid, meta);
+                    const roomId = meta.roomid || (meta.type === 'live_room' ? meta.id : '');
+                    if (roomId) index.byRoomId.set(roomId, meta);
+                    if (meta.type === 'ketang' && meta.id) index.byCheeseId.set(meta.id, meta);
+                    const key = makeTitleAuthorKey(meta.title, meta.author);
+                    if (key) index.byTitleAuthor.set(key, meta);
+                });
+            });
+            return index;
+        }
+
+        function getPiniaIndex(keyword) {
+            const pinia = getPagePinia();
+            if (!pinia) return null;
+            const state = getPiniaResultState(pinia);
+            if (!state) return null;
+            if (!piniaIndexCache || piniaIndexCache.pinia !== pinia || piniaIndexCache.signature !== state.signature) {
+                piniaIndexCache = {
+                    pinia,
+                    signature: state.signature,
+                    keyword,
+                    index: buildPiniaIndex(state.result, keyword)
+                };
+            }
+            // 同一份搜索响应只对应构建索引时的关键词；URL 已变化但响应尚未更新时暂不信任旧数据
+            if (piniaIndexCache.keyword !== keyword) return null;
+            return piniaIndexCache.index;
+        }
+
+        function getPiniaMetadata(video, keyword) {
+            const index = getPiniaIndex(keyword);
+            if (!index) return null;
+            const identity = getCardIdentity(video);
+            let meta = null;
+            if (identity.bvid) meta = index.byBvid.get(identity.bvid) || null;
+            if (!meta && identity.roomId) meta = index.byRoomId.get(identity.roomId) || null;
+            if (!meta && identity.cheeseId) meta = index.byCheeseId.get(identity.cheeseId) || null;
+            if (!meta) {
+                const key = makeTitleAuthorKey(getCardTitleText(video), getCardAuthorText(video));
+                if (key) meta = index.byTitleAuthor.get(key) || null;
+            }
+            return meta;
+        }
+
+        function mergeCardMetadata(video, piniaMeta) {
+            const domTitle = getCardTitleText(video);
+            const domAuthor = getCardAuthorText(video);
+            const domHighlighted = getCardHighlight(video);
+            return {
+                title: (piniaMeta && piniaMeta.title) || domTitle,
+                tags: (piniaMeta && piniaMeta.tags) || '',
+                description: (piniaMeta && piniaMeta.description) || '',
+                author: (piniaMeta && piniaMeta.author) || domAuthor,
+                category: (piniaMeta && piniaMeta.category) || '',
+                bio: '',
+                hitColumns: (piniaMeta && piniaMeta.hitColumns) || [],
+                highlighted: domHighlighted || !!(piniaMeta && piniaMeta.highlighted),
+                isAd: !!(piniaMeta && piniaMeta.isAd)
+            };
+        }
+
+        function getMetaContent(doc, selector) {
+            const el = doc.querySelector(selector);
+            return el ? cleanText(el.getAttribute('content') || '') : '';
+        }
+
+        function cleanVideoPageKeywords(keywordsText) {
+            if (!keywordsText) return '';
+            const boilerplate = new Set(['哔哩哔哩', 'bilibili', 'b站', '弹幕']);
+            return keywordsText
+                .split(/[,，]/)
+                .map(s => cleanText(s))
+                .filter(Boolean)
+                .filter(s => !boilerplate.has(s.toLowerCase()))
+                .join(',');
+        }
+
+        function cleanVideoPageDescription(descriptionText) {
+            if (!descriptionText) return '';
+            return cleanText(descriptionText.replace(/[，,]\s*视频播放量[\s\S]*$/, ''));
+        }
+
+        function extractInitialStateTags(doc) {
+            const tags = [];
+            const scripts = doc.querySelectorAll('script');
+            for (const script of scripts) {
+                const text = script.textContent || '';
+                if (!text.includes('tag_name')) continue;
+                const re = /"tag_name"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+                let match;
+                while ((match = re.exec(text))) {
+                    let value = match[1];
+                    try {
+                        value = JSON.parse(`"${value}"`);
+                    } catch (e) {}
+                    if (value) tags.push(value);
+                }
+                if (tags.length) break;
+            }
+            return tags;
+        }
+
+        function extractVideoPageMetadata(doc) {
+            const rawTitle = getMetaContent(doc, 'meta[property="og:title"]') ||
+                getMetaContent(doc, 'meta[name="title"]') ||
+                getMetaContent(doc, 'meta[itemprop="name"]') ||
+                cleanText(doc.title || '');
+            const title = rawTitle.replace(/_哔哩哔哩_bilibili$/, '');
+            const metaKeywords = getMetaContent(doc, 'meta[name="keywords"]') ||
+                getMetaContent(doc, 'meta[itemprop="keywords"]');
+            const metaDescription = getMetaContent(doc, 'meta[name="description"]');
+            const metaAuthor = getMetaContent(doc, 'meta[name="author"]');
+            const descEl = doc.querySelector('.video-desc-container .basic-desc-info, .basic-desc-info, span.desc-info-text');
+            const description = cleanText(descEl ? descEl.textContent : '') || cleanVideoPageDescription(metaDescription);
+            const bioEl = doc.querySelector('.up-description.up-detail-bottom');
+            const bio = bioEl ? cleanText(bioEl.getAttribute('title') || bioEl.textContent || '') : '';
+            const stateTags = extractInitialStateTags(doc);
+            const tags = [cleanVideoPageKeywords(metaKeywords), stateTags.join(',')].filter(Boolean).join(',');
+            return {
+                title,
+                tags,
+                description,
+                author: metaAuthor,
+                bio,
+                hitColumns: [],
+                highlighted: false
+            };
         }
 
         // 隐藏广告视频/推送视频
         function hideAdVideos(container) {
             if (!container) return;
-            
+
+            const currentUrl = new URL(window.location.href);
+            const rawKeyword = currentUrl.searchParams.get('keyword');
+            if (!rawKeyword) return;
+            currentSearchKeyword = rawKeyword;
+
             const videos = container.querySelectorAll(':scope > *');
             videos.forEach(video => {
-                // 隐藏广告视频
+                // 隐藏广告视频（页面 DOM 标记）
                 if (hiddenVideos.has(video)) return;
-                
                 const adFeedbackEntry = video.querySelector('.ad-feedback-entry');
                 if (adFeedbackEntry) {
                     video.style.display = 'none';
+                    video.dataset.bpHiddenByUs = 'true';
                     hiddenVideos.add(video);
                     console.log('[Bilibili纯粹化] 已隐藏一个广告视频');
+                    searchDebug('hide-ad-dom', { keyword: rawKeyword, title: getCardTitleText(video) });
                     return;
                 }
 
-                if(pendingVideos.has(video))return;
-                // 隐藏推送视频
-                const currentUrl = new URL(window.location.href);
-                const rawKeyword = currentUrl.searchParams.get('keyword');
-                if (!rawKeyword) return;
+                if (pendingVideos.has(video)) return;
 
-                currentSearchKeyword = rawKeyword;
+                const piniaMeta = getPiniaMetadata(video, rawKeyword);
+                const merged = mergeCardMetadata(video, piniaMeta);
 
-                const videoTitle = video.querySelector('.bili-video-card__info--tit');
-                const videoAuthor = video.querySelector('.bili-video-card__info--author');
-                if (!videoTitle || !videoAuthor) return;
-
-                const videoTitleText  = videoTitle.textContent || '';
-                const videoAuthorText = videoAuthor.textContent || '';
-
-                const normTitle  = normalizeText(videoTitleText);
-                const normAuthor = normalizeText(videoAuthorText);
-
-                // 智能拆词
-                let tokens = smartTokenize(rawKeyword);
-                // 把整串原keyword也当作一个token，增加命中机会：
-                if (!tokens.includes(rawKeyword.trim())) {
-                    tokens.unshift(rawKeyword.trim());
+                // 搜索页内置数据标记为广告时直接隐藏
+                if (merged.isAd) {
+                    video.style.display = 'none';
+                    video.dataset.bpHiddenByUs = 'true';
+                    hiddenVideos.add(video);
+                    console.log('[Bilibili纯粹化] 已隐藏一个广告视频');
+                    searchDebug('hide-ad-pinia', { keyword: rawKeyword, title: merged.title });
+                    return;
                 }
 
-                // 规范化每个token
-                const normTokens = tokens
-                    .map(t => normalizeText(t))
-                    .filter(t => t.length > 0);
+                // 标题尚未渲染或不是标准视频卡片时，保持原有行为，不在此阶段处理
+                if (!merged.title) return;
 
-                if (!normTokens.length) return;
+                const decision = evaluateSearchRelevance(rawKeyword, merged);
+                searchDebug('decision', {
+                    keyword: rawKeyword,
+                    bvid: getCardIdentity(video).bvid,
+                    title: merged.title,
+                    source: piniaMeta ? 'pinia' : 'dom',
+                    keep: decision.keep,
+                    reason: decision.reason,
+                    matched: decision.matched,
+                    terms: decision.terms,
+                    hitColumns: decision.hitColumns,
+                    hitColumnsVerified: decision.hitColumnsVerified,
+                    highlighted: decision.highlighted,
+                    tags: merged.tags,
+                    description: merged.description ? merged.description.slice(0, 200) : '',
+                    author: merged.author,
+                    category: merged.category,
+                    bio: merged.bio
+                });
 
-                // 统计命中token的数量
-                let matchTokenCount = 0;
-                for (const token of normTokens) {
-                    if (normTitle.includes(token) || normAuthor.includes(token)) {
-                        matchTokenCount++;
+                if (decision.keep) {
+                    // 关键词切换后复用的 old DOM 节点可能需要恢复显示
+                    if (video.dataset.bpHiddenByUs === 'true') {
+                        video.style.display = '';
+                        delete video.dataset.bpHiddenByUs;
                     }
-                }
-
-                let keepVideo = false;
-
-                if (normTokens.length === 1) {
-                    // 单一关键词（大概率是ID），必须命中才保留
-                    keepVideo = matchTokenCount === 1;
-                } else {
-                    // 多token情况：至少命中一个就保留
-                    // 可以改成比例形式：
-                    // const ratio = matchTokenCount / normTokens.length;
-                    // keepVideo = ratio >= 0.3; // 举例
-                    keepVideo = matchTokenCount >= 1;
-                }
-
-                if (keepVideo) {
                     return; // 不隐藏
                 }
 
                 // 否则视为推荐视频，隐藏
                 video.style.display = 'none';
+                video.dataset.bpHiddenByUs = 'true';
                 hiddenVideos.add(video);
-                addPendingVideo(video);
-                //console.log(`[Bilibili纯粹化-调试] 已隐藏一个可能的分析算法推荐视频:【${video.querySelector('.bili-video-card__info--tit')?.textContent}】，目前的检查视频set大小为:【${pendingVideos.size}】`);
                 console.log('[Bilibili纯粹化] 已隐藏一个可能的分析算法推荐视频');
-            });
 
+                if (piniaMeta) {
+                    // 搜索页内置数据已经完整判断过，无需再请求视频页
+                    video.dataset.bpSearchResolved = 'true';
+                    searchDebug('hide-resolved-pinia', { keyword: rawKeyword, title: merged.title });
+                } else {
+                    addPendingVideo(video);
+                }
+            });
         }
 
         // 为视频封面添加模糊遮罩
@@ -2259,157 +3031,382 @@
             //console.log('[Bilibili纯粹化] 已移除所有模糊遮罩');
         }
 
+        // 判断一个视频卡片是否为课程（课堂）视频卡片
+        function isCourseVideoCard(video) {
+            if (!video || video.nodeType !== 1) return false;
+            if (video.dataset && video.dataset.bpCourseCard === 'true') return true;
+
+            const classList = video.classList;
+            if (classList && (
+                classList.contains('bili-course-card') ||
+                classList.contains('bili-cheese-card') ||
+                classList.contains('search-course-card')
+            )) return true;
+
+            const dataType = video.getAttribute('data-type') || '';
+            if (/ketang|course|cheese/i.test(dataType)) return true;
+
+            // 课程卡片内常见的课堂标签 / 样式类
+            if (video.querySelector('.bili-video-card__info--cheese, [class*="cheese"], .course-tag, .course-card-tag')) return true;
+
+            // 页面内置搜索数据（Pinia）中的课程类型
+            try {
+                const keyword = currentSearchKeyword || getCurrentSearchKeyword();
+                const piniaMeta = keyword ? getPiniaMetadata(video, keyword) : null;
+                if (piniaMeta) {
+                    if (piniaMeta.type === 'ketang') return true;
+                    if (piniaMeta.arcurl && /\/cheese\/|\/course\//i.test(piniaMeta.arcurl)) return true;
+                }
+            } catch (e) {}
+
+            // 链接指向课程（课堂）播放页
+            const anchors = video.querySelectorAll('a[href]');
+            for (const anchor of anchors) {
+                const href = anchor.getAttribute('href') || anchor.href || '';
+                if (!href) continue;
+                if (/\/cheese\//i.test(href) || /\/course\//i.test(href)) return true;
+            }
+            return false;
+        }
+
+        // 隐藏课程视频卡片（仅在开关开启时生效）
+        function hideCourseVideos(container) {
+            if (!container) return;
+            if (!hideCourseVideosEnabled) {
+                restoreCourseVideos(container);
+                return;
+            }
+            const cards = container.querySelectorAll(':scope > *');
+            cards.forEach(video => {
+                if (!isCourseVideoCard(video)) return;
+                if (video.dataset.bpCourseCard !== 'true') {
+                    video.dataset.bpCourseCard = 'true';
+                    console.log('[Bilibili纯粹化] 已隐藏一个课程视频卡片');
+                }
+                video.dataset.bpCourseHidden = 'true';
+                if (video.style.display !== 'none') {
+                    video.style.display = 'none';
+                }
+            });
+        }
+
+        // 恢复被课程隐藏逻辑隐藏的卡片（不影响广告/无关视频隐藏）
+        function restoreCourseVideos(root) {
+            const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+            scope.querySelectorAll('[data-bp-course-hidden="true"]').forEach(video => {
+                delete video.dataset.bpCourseHidden;
+                if (video.dataset.bpHiddenByUs !== 'true') {
+                    video.style.display = '';
+                }
+            });
+        }
+
+        // 切换课程卡片隐藏开关并持久化
+        function setHideCourseVideosEnabled(enabled) {
+            hideCourseVideosEnabled = !!enabled;
+            saveHideCourseSetting(hideCourseVideosEnabled);
+            if (hideCourseVideosEnabled) {
+                document.querySelectorAll('.video-list').forEach(videoList => hideCourseVideos(videoList));
+            } else {
+                restoreCourseVideos(document);
+            }
+            syncConfigMenuState();
+            console.log(`[Bilibili纯粹化] 隐藏所有课程视频卡片已${hideCourseVideosEnabled ? '开启' : '关闭'}`);
+        }
+
         // 创建确认对话框
         function showConfirmDialog(onConfirm, onCancel) {
-            // 创建对话框容器
+            const existingOverlay = document.querySelector('.bp-confirm-overlay');
+            if (existingOverlay) existingOverlay.remove();
+
             const dialogOverlay = document.createElement('div');
-            dialogOverlay.className = 'blur-toggle-dialog-overlay';
-            // 添加内联样式确保居中显示
-            dialogOverlay.style.cssText = 'position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; display: flex !important; align-items: center !important; justify-content: center !important; z-index: 10000 !important;';
-        
+            dialogOverlay.className = 'bp-confirm-overlay';
+            // 使用内联 !important 样式确保遮罩始终铺满视口并让弹窗居中（避免被站点样式覆盖）
+            dialogOverlay.style.cssText = 'position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; box-sizing: border-box !important; margin: 0 !important; padding: 16px !important; display: flex !important; align-items: center !important; justify-content: center !important; z-index: 10080 !important;';
+
             const dialogBox = document.createElement('div');
-            dialogBox.className = 'blur-toggle-dialog';
-            
-            // 对话框内容
-            const dialogContent = document.createElement('div');
-            dialogContent.className = 'blur-toggle-dialog-content';
-            
+            dialogBox.className = 'bp-confirm-dialog';
+            dialogBox.setAttribute('role', 'dialog');
+            dialogBox.setAttribute('aria-modal', 'true');
+            dialogBox.setAttribute('aria-labelledby', 'bp-confirm-title');
+            // 弹窗自身也使用内联 !important 固定居中，不依赖父容器布局
+            dialogBox.style.cssText = 'position: fixed !important; top: 50% !important; left: 50% !important; right: auto !important; bottom: auto !important; transform: translate(-50%, -50%) !important; margin: 0 !important; z-index: 10081 !important;';
+
+            const body = document.createElement('div');
+            body.className = 'bp-confirm-body';
+
             const title = document.createElement('h3');
-            title.className = 'blur-toggle-dialog-title';
+            title.id = 'bp-confirm-title';
+            title.className = 'bp-confirm-title';
             title.textContent = '关闭视觉防护后，你将直接看到所有封面。';
-            
+
             const message = document.createElement('p');
-            message.className = 'blur-toggle-dialog-message';
+            message.className = 'bp-confirm-message';
             message.textContent = '你此刻的观看意图是什么？';
-            
+
             const buttonGroup = document.createElement('div');
-            buttonGroup.className = 'blur-toggle-dialog-buttons';
-            
+            buttonGroup.className = 'bp-confirm-actions';
+
             const cancelBtn = document.createElement('button');
-            cancelBtn.className = 'blur-toggle-dialog-btn blur-toggle-dialog-btn-cancel';
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'bp-confirm-btn bp-confirm-btn-cancel';
             cancelBtn.textContent = '返回';
-            
+
             const confirmBtn = document.createElement('button');
-            confirmBtn.className = 'blur-toggle-dialog-btn blur-toggle-dialog-btn-confirm';
+            confirmBtn.type = 'button';
+            confirmBtn.className = 'bp-confirm-btn bp-confirm-btn-confirm';
             confirmBtn.textContent = '我已确认';
-            
-            // 关闭对话框的函数
-            const closeDialog = () => {
-                dialogContent.remove();
+
+            let closed = false;
+            const handleKeydown = (e) => {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    closeDialog(onCancel);
+                }
+            };
+
+            const closeDialog = (afterClose) => {
+                if (closed) return;
+                closed = true;
+                document.removeEventListener('keydown', handleKeydown, true);
+                dialogOverlay.classList.remove('show');
                 dialogOverlay.classList.add('closing');
+                // 点击/确认后立即执行回调，避免等待遮罩动画结束才恢复封面显示
+                if (typeof afterClose === 'function') afterClose();
                 setTimeout(() => {
                     dialogOverlay.remove();
                 }, 200);
             };
-            
-            // 按钮事件
-            cancelBtn.addEventListener('click', () => {
-                closeDialog();
-                if (onCancel) onCancel();
-            });
-            
-            confirmBtn.addEventListener('click', () => {
-                closeDialog();
-                if (onConfirm) onConfirm();
-            });
-            
-            // 点击遮罩层关闭
+
+            cancelBtn.addEventListener('click', () => closeDialog(onCancel));
+            confirmBtn.addEventListener('click', () => closeDialog(onConfirm));
+
             dialogOverlay.addEventListener('click', (e) => {
-                if (e.target === dialogOverlay) {
-                    closeDialog();
-                    if (onCancel) onCancel();
-                }
+                if (e.target === dialogOverlay) closeDialog(onCancel);
             });
-            
-            // 组装对话框
+            document.addEventListener('keydown', handleKeydown, true);
+
             buttonGroup.appendChild(cancelBtn);
             buttonGroup.appendChild(confirmBtn);
-            dialogContent.appendChild(title);
-            dialogContent.appendChild(message);
-            dialogContent.appendChild(buttonGroup);
-            dialogBox.appendChild(dialogContent);
+            body.appendChild(title);
+            body.appendChild(message);
+            dialogBox.appendChild(body);
+            dialogBox.appendChild(buttonGroup);
             dialogOverlay.appendChild(dialogBox);
-            
-            // 添加到页面
-            document.body.appendChild(dialogOverlay);
-            
-            // 触发动画
+            (document.body || document.documentElement).appendChild(dialogOverlay);
+
             requestAnimationFrame(() => {
                 dialogOverlay.classList.add('show');
+                cancelBtn.focus({ preventScroll: true });
             });
         }
 
-        // 创建封面模糊切换按钮
-        function createBlurToggleButton() {
+        // 配置菜单开关元素引用
+        let configTriggerEl = null;
+        let configMenuEl = null;
+        let blurConfigSwitchEl = null;
+        let courseConfigSwitchEl = null;
+
+        // 同步配置菜单中的开关状态
+        function syncConfigMenuState() {
+            if (blurConfigSwitchEl) {
+                blurConfigSwitchEl.classList.toggle('active', isCoversBLurred);
+                blurConfigSwitchEl.setAttribute('aria-checked', String(isCoversBLurred));
+            }
+            if (courseConfigSwitchEl) {
+                courseConfigSwitchEl.classList.toggle('active', hideCourseVideosEnabled);
+                courseConfigSwitchEl.setAttribute('aria-checked', String(hideCourseVideosEnabled));
+            }
+        }
+
+        // 开启封面模糊防护
+        function enableBlurProtection() {
+            isCoversBLurred = true;
+            unblurredCovers.clear();
+            document.querySelectorAll('.video-list').forEach(videoList => addBlurMask(videoList));
+            syncConfigMenuState();
+            console.log('[Bilibili纯粹化] 视觉防护已开启');
+        }
+
+        // 关闭封面模糊防护（临时单次关闭，不持久化）
+        function disableBlurProtection() {
+            isCoversBLurred = false;
+            syncConfigMenuState();
+            removeAllBlurMasks();
+            console.log('[Bilibili纯粹化] 视觉防护已关闭（仅本次页面临时生效）');
+        }
+
+        // 将配置菜单定位到触发按钮下方
+        function positionConfigMenu() {
+            if (!configMenuEl || !configTriggerEl || !configMenuEl.classList.contains('open')) return;
+            const triggerRect = configTriggerEl.getBoundingClientRect();
+            const menuRect = configMenuEl.getBoundingClientRect();
+            const gap = 8;
+            const margin = 8;
+            let left = triggerRect.right - menuRect.width;
+            const maxLeft = window.innerWidth - menuRect.width - margin;
+            if (left < margin) left = margin;
+            if (left > maxLeft) left = Math.max(margin, maxLeft);
+            let top = triggerRect.bottom + gap;
+            if (top + menuRect.height > window.innerHeight - margin) {
+                const above = triggerRect.top - menuRect.height - gap;
+                top = above >= margin ? above : Math.max(margin, window.innerHeight - menuRect.height - margin);
+            }
+            configMenuEl.style.left = `${Math.round(left)}px`;
+            configMenuEl.style.top = `${Math.round(top)}px`;
+        }
+
+        function handleConfigOutsideClick(e) {
+            if (!configMenuEl || !configMenuEl.classList.contains('open')) return;
+            if (configMenuEl.contains(e.target) || (configTriggerEl && configTriggerEl.contains(e.target))) return;
+            closeConfigMenu();
+        }
+
+        function handleConfigKeydown(e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                closeConfigMenu();
+                if (configTriggerEl) configTriggerEl.focus({ preventScroll: true });
+            }
+        }
+
+        function openConfigMenu() {
+            if (!configMenuEl || !configTriggerEl) return;
+            syncConfigMenuState();
+            configMenuEl.classList.add('open');
+            configTriggerEl.classList.add('open');
+            configTriggerEl.setAttribute('aria-expanded', 'true');
+            positionConfigMenu();
+            document.addEventListener('click', handleConfigOutsideClick, true);
+            document.addEventListener('keydown', handleConfigKeydown, true);
+            window.addEventListener('resize', positionConfigMenu);
+            window.addEventListener('scroll', positionConfigMenu, true);
+        }
+
+        function closeConfigMenu() {
+            if (!configMenuEl || !configTriggerEl) return;
+            if (!configMenuEl.classList.contains('open')) return;
+            configMenuEl.classList.remove('open');
+            configTriggerEl.classList.remove('open');
+            configTriggerEl.setAttribute('aria-expanded', 'false');
+            document.removeEventListener('click', handleConfigOutsideClick, true);
+            document.removeEventListener('keydown', handleConfigKeydown, true);
+            window.removeEventListener('resize', positionConfigMenu);
+            window.removeEventListener('scroll', positionConfigMenu, true);
+        }
+
+        // 创建“搜索页防护配置”菜单（保留原按钮位置）
+        function createSearchProtectConfigMenu() {
             // 查找导航栏
             const navBar = document.querySelector('.vui_tabs--nav.vui_tabs--nav-pl0');
             if (!navBar) {
-                setTimeout(createBlurToggleButton, 500);
+                setTimeout(createSearchProtectConfigMenu, 500);
                 return;
             }
 
-            // 检查是否已经添加过按钮
-            if (document.querySelector('.blur-toggle-container')) return;
+            // 检查是否已经添加过
+            if (document.querySelector('.bp-config-container')) return;
 
-            // 创建按钮容器
-            const toggleContainer = document.createElement('li');
-            toggleContainer.className = 'blur-toggle-container';
-            
-            const toggleButton = document.createElement('button');
-            toggleButton.className = 'blur-toggle-button';
-            toggleButton.setAttribute('aria-label', '封面模糊开关');
-            
-            const toggleInner = document.createElement('span');
-            toggleInner.className = 'blur-toggle-inner';
-            
-            const toggleLabel = document.createElement('span');
-            toggleLabel.className = 'blur-toggle-label';
-            toggleLabel.textContent = '视觉防护';
-            
-            const toggleSwitch = document.createElement('span');
-            toggleSwitch.className = 'blur-toggle-switch active';
-            
-            toggleInner.appendChild(toggleLabel);
-            toggleInner.appendChild(toggleSwitch);
-            toggleButton.appendChild(toggleInner);
-            toggleContainer.appendChild(toggleButton);
-            
-            // 按钮点击事件
-            toggleButton.addEventListener('click', () => {
+            // 创建触发按钮容器
+            const configContainer = document.createElement('li');
+            configContainer.className = 'bp-config-container';
+
+            const triggerButton = document.createElement('button');
+            triggerButton.type = 'button';
+            triggerButton.className = 'bp-config-trigger';
+            triggerButton.setAttribute('aria-haspopup', 'menu');
+            triggerButton.setAttribute('aria-expanded', 'false');
+            triggerButton.setAttribute('aria-label', '搜索页防护配置');
+            triggerButton.innerHTML = `
+                <svg class="bp-config-trigger-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"></circle>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                </svg>
+                <span class="bp-config-trigger-label">搜索页防护配置</span>
+                <svg class="bp-config-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+            `;
+            configContainer.appendChild(triggerButton);
+
+            // 创建配置菜单（挂载到 body，避免被顶栏裁剪）
+            const menu = document.createElement('div');
+            menu.className = 'bp-config-menu';
+            menu.setAttribute('role', 'menu');
+            menu.setAttribute('aria-label', '搜索页防护配置');
+            menu.innerHTML = `
+                <div class="bp-config-menu-header">
+                    <div class="bp-config-menu-title">
+                        <span class="bp-config-menu-title-dot"></span>
+                        <span>搜索页防护配置</span>
+                    </div>
+                    <div class="bp-config-menu-subtitle">调整当前搜索页的防护项，设置即时生效</div>
+                </div>
+                <div class="bp-config-menu-body">
+                    <div class="bp-config-item">
+                        <div class="bp-config-item-info">
+                            <span class="bp-config-item-label">封面模糊防护</span>
+                            <span class="bp-config-item-desc">模糊视频封面，仅在主动选择时显示</span>
+                        </div>
+                        <button type="button" class="bp-config-switch" role="switch" aria-checked="true" aria-label="封面模糊防护"></button>
+                    </div>
+                    <div class="bp-config-item">
+                        <div class="bp-config-item-info">
+                            <span class="bp-config-item-label">隐藏所有课程视频卡片</span>
+                            <span class="bp-config-item-desc">在搜索结果中隐藏全部课程视频卡片</span>
+                        </div>
+                        <button type="button" class="bp-config-switch" role="switch" aria-checked="true" aria-label="隐藏所有课程视频卡片"></button>
+                    </div>
+                </div>
+                <div class="bp-config-menu-footer">封面模糊防护关闭仅本次临时生效，刷新后自动恢复；课程卡片隐藏设置会自动保存。</div>
+            `;
+
+            configTriggerEl = triggerButton;
+            configMenuEl = menu;
+
+            const switches = menu.querySelectorAll('.bp-config-switch');
+            blurConfigSwitchEl = switches[0];
+            courseConfigSwitchEl = switches[1];
+
+            // 触发按钮点击事件
+            triggerButton.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (menu.classList.contains('open')) {
+                    closeConfigMenu();
+                } else {
+                    openConfigMenu();
+                }
+            });
+
+            // 封面模糊防护开关
+            blurConfigSwitchEl.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
                 if (isCoversBLurred) {
-                    // 当前是开启状态，点击后显示确认对话框
+                    closeConfigMenu();
                     showConfirmDialog(
-                        // 确认回调
+                        () => disableBlurProtection(),
                         () => {
-                            isCoversBLurred = false;
-                            toggleSwitch.classList.remove('active');
-                            removeAllBlurMasks();
-                            console.log('[Bilibili纯粹化] 视觉防护已关闭');
-                        },
-                        // 取消回调
-                        () => {
-                            // 保持开启状态，不做任何操作
                             console.log('[Bilibili纯粹化] 取消关闭视觉防护');
                         }
                     );
                 } else {
-                    // 当前是关闭状态，直接开启
-                    isCoversBLurred = true;
-                    toggleSwitch.classList.add('active');
-                    // 清空已显示记录，允许重新添加遮罩
-                    unblurredCovers.clear();
-                    // 重新处理所有视频列表
-                    const videoLists = document.querySelectorAll('.video-list');
-                    videoLists.forEach(videoList => {
-                        addBlurMask(videoList);
-                    });
-                    console.log('[Bilibili纯粹化] 视觉防护已开启');
+                    enableBlurProtection();
                 }
             });
-            
-            // 添加到导航栏末尾
-            navBar.appendChild(toggleContainer);
-            console.log('[Bilibili纯粹化] 封面模糊开关按钮已添加');
+
+            // 隐藏所有课程视频卡片开关
+            courseConfigSwitchEl.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setHideCourseVideosEnabled(!hideCourseVideosEnabled);
+            });
+
+            document.body.appendChild(menu);
+            navBar.appendChild(configContainer);
+            syncConfigMenuState();
+            console.log('[Bilibili纯粹化] 搜索页防护配置菜单已添加');
         }
 
         // 监听页面变化
@@ -2418,6 +3415,7 @@
                 const videoLists = document.querySelectorAll('.video-list');
                 videoLists.forEach(videoList => {
                     hideAdVideos(videoList);
+                    hideCourseVideos(videoList);
                     addBlurMask(videoList);
                 });
             });
@@ -2430,116 +3428,109 @@
             console.log('[Bilibili纯粹化] 搜索页功能已启用');
         }
 
-        // 监听 pendingVideoAdded 事件，重新检查视频
+        // 兜底：搜索页内置数据不可用时，请求视频页解析公开 DOM 元数据
         document.addEventListener('pendingVideoAdded', () => {
             pendingVideos.forEach(video => {
                 // 如果未被检查过，进行检查流程
-                if (!video.dataset.checked) {
-                    //console.log(`[Bilibili纯粹化-调试] 视频【${video.querySelector('.bili-video-card__info--tit')?.textContent}】成功进入检查流程`)
-                    video.dataset.checked = 'true'; // 设置标记已检查
-                    const url = buildUrlForTags(video);
-                    const keyword = currentSearchKeyword;
-                    //console.log(`[Bilibili纯粹化-调试] 即将开始针对视频【${video.querySelector('.bili-video-card__info--tit')?.textContent}】的网络请求`)
-                    const requestInstances = GM_xmlhttpRequest({
-                        method: "GET",
-                        url: url,
-                        headers: {
+                if (video.dataset.checked) return;
+                const keyword = currentSearchKeyword;
+                if (!keyword) return;
+                if (!video.isConnected) {
+                    video.dataset.checked = 'true';
+                    searchDebug('fallback-skip-detached', { keyword, title: getCardTitleText(video) });
+                    return;
+                }
+                const generation = searchGeneration;
+                const url = buildUrlForTags(video);
+                if (!url) {
+                    video.dataset.checked = 'true';
+                    searchDebug('fallback-skip-no-url', {
+                        keyword,
+                        title: getCardTitleText(video)
+                    });
+                    return;
+                }
+                video.dataset.checked = 'true'; // 设置标记已检查
+                const requestInstances = GM_xmlhttpRequest({
+                    method: "GET",
+                    url: url,
+                    headers: {
                         "Connection": "close",
                         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0"
-                        },
-                        onload: function(response) {
-                            //console.log(`[Bilibili纯粹化-调试] 视频【${video.querySelector('.bili-video-card__info--tit')?.textContent}】的网络请求成功`)
-                            if (!video.isConnected) {
-                                requestInstances.abort();
-                                //console.log(`[Bilibili纯粹化-调试] 视频【${video.querySelector('.bili-video-card__info--tit')?.textContent}】被判定为废弃节点`)
-                                console.log("[Bilibili纯粹化] 检测到废弃节点，已停止对应的请求。");
-                                return;
-                            }
-
-                            const html = response.responseText;
-                            const parser = new DOMParser();
-                            const doc = parser.parseFromString(html, "text/html");
-
-                            const metaKeywords = doc.querySelector('meta[itemprop="keywords"]');
-                            const metaTitle = doc.querySelector('meta[itemprop="name"]');
-                            const descriptionElement = doc.querySelector('span.desc-info-text');
-                            const authorDescriptionElement = doc.querySelector('.up-description.up-detail-bottom');
-
-                            //console.log(`[Bilibili纯粹化-调试] 视频【${video.querySelector('.bili-video-card__info--tit')?.textContent}】的各项元素为【${metaKeywords}】【${metaTitle}】【${descriptionElement}】【${authorDescriptionElement}】`)
-
-                            const keywordsText = metaKeywords ? normalizeText(metaKeywords.getAttribute("content")) : normalizeText(" ");
-                            const titleText = metaTitle ? normalizeText(metaTitle.getAttribute("content")) : normalizeText(" ");
-                            const descriptionText = descriptionElement ? normalizeText(descriptionElement.textContent) : normalizeText(" ");
-                            const authorDescText = authorDescriptionElement ? normalizeText(authorDescriptionElement.getAttribute('title')) : normalizeText(" ");
-
-                            const rawKeyword = currentSearchKeyword || keyword;
-                            let tokens = smartTokenize(rawKeyword);
-
-                            // 把原搜索词整体也作为一个 token
-                            if (!tokens.includes(rawKeyword.trim())) {
-                                tokens.unshift(rawKeyword.trim());
-                            }
-
-                            // 规范化 tokens
-                            const normTokens = tokens
-                                .map(t => normalizeText(t))
-                                .filter(t => t.length > 0);
-
-
-                            let matchTokenCount = 0;
-
-                            //console.log(`[Bilibili纯粹化-调试] 即将检查视频【${video.querySelector('.bili-video-card__info--tit')?.textContent}】中的【${keywordsText}】【${titleText}】【${descriptionText}】【${authorDescText}】中是否含有【${normTokens}】`)
-
-                            for (const token of normTokens) {
-                                if (
-                                    keywordsText.includes(token) ||
-                                    titleText.includes(token) ||
-                                    descriptionText.includes(token) ||
-                                    authorDescText.includes(token)
-                                ) {
-                                    matchTokenCount++;
-                                }
-                            }
-
-                            // 判断是否命中 
-                            let keepVideo = false;
-
-                            if (normTokens.length === 1) {
-                                // 单一关键词:
-                                keepVideo = matchTokenCount === 1;
-                            } else {
-                                // 多词：
-                                keepVideo = matchTokenCount >= 1;
-                            }
-
-                            //console.log(`[Bilibili纯粹化-调试] 视频【${video.querySelector('.bili-video-card__info--tit')?.textContent}】，关键词命中【${matchTokenCount}】次`)
-
-                            // 恢复视频 
-                            if (keepVideo) {
-                                video.style.display = '';
-                                const title = video.querySelector('.bili-video-card__info--tit')?.textContent || '';
-                                console.log(`[Bilibili纯粹化] 在视频【${title}】的标签/简介/作者简介中命中关键词，已恢复该视频显示`);
-                            }
-                        },
-                        onerror: function(error) {
-                            console.error('请求视频数据失败:', error);
-                        },
-                        onprogress: function(response) {
-                            if(!video.isConnected){
-                                requestInstances.abort();
-                                console.log("[Bilibili纯粹化] 检测到废弃节点，已停止对应的请求。");
-                            }
-                        },
-                        onreadystatechange: function(respons){
-                            if(!video.isConnected){
-                                requestInstances.abort();
-                                console.log("[Bilibili纯粹化] 检测到废弃节点，已停止对应的请求。");
-                            }
+                    },
+                    onload: function(response) {
+                        if (generation !== searchGeneration || getCurrentSearchKeyword() !== keyword) {
+                            searchDebug('fallback-stale', { keyword, url });
+                            return;
                         }
+                        if (!video.isConnected) {
+                            requestInstances.abort();
+                            console.log("[Bilibili纯粹化] 检测到废弃节点，已停止对应的请求。");
+                            return;
+                        }
+
+                        const html = response.responseText || '';
+                        const parser = new DOMParser();
+                        const doc = parser.parseFromString(html, "text/html");
+                        const meta = extractVideoPageMetadata(doc);
+                        const decision = evaluateSearchRelevance(keyword, meta);
+
+                        searchDebug('fallback-decision', {
+                            keyword,
+                            url,
+                            title: meta.title,
+                            tags: meta.tags,
+                            description: meta.description ? meta.description.slice(0, 200) : '',
+                            author: meta.author,
+                            bio: meta.bio,
+                            keep: decision.keep,
+                            reason: decision.reason,
+                            matched: decision.matched,
+                            terms: decision.terms
                         });
-                    allRequestInstances.add(requestInstances);
-                }
+
+                        if (decision.keep) {
+                            delete video.dataset.bpHiddenByUs;
+                            if (hideCourseVideosEnabled && video.dataset.bpCourseHidden === 'true') {
+                                video.style.display = 'none';
+                            } else {
+                                video.style.display = '';
+                            }
+                            const title = video.querySelector('.bili-video-card__info--tit')?.textContent || meta.title || '';
+                            console.log(`[Bilibili纯粹化] 在视频【${title}】的标签/简介/作者简介中命中关键词，已恢复该视频显示`);
+                        }
+                    },
+                    onerror: function(error) {
+                        if (generation !== searchGeneration || getCurrentSearchKeyword() !== keyword) {
+                            return;
+                        }
+                        console.error('请求视频数据失败:', error);
+                        searchDebug('fallback-error', { keyword, url, error: String(error) });
+                    },
+                    onprogress: function(response) {
+                        if (!video.isConnected) {
+                            requestInstances.abort();
+                            console.log("[Bilibili纯粹化] 检测到废弃节点，已停止对应的请求。");
+                        }
+                    },
+                    onreadystatechange: function(respons) {
+                        if (!video.isConnected) {
+                            requestInstances.abort();
+                            console.log("[Bilibili纯粹化] 检测到废弃节点，已停止对应的请求。");
+                        }
+                    }
+                });
+                allRequestInstances.add(requestInstances);
             });
+        });
+
+        // 多标签页同步课程卡片隐藏配置
+        window.addEventListener('storage', (e) => {
+            if (e.key !== HIDE_COURSE_STORAGE_KEY) return;
+            const nextEnabled = e.newValue === null ? true : e.newValue !== 'false';
+            if (nextEnabled !== hideCourseVideosEnabled) {
+                setHideCourseVideosEnabled(nextEnabled);
+            }
         });
 
         // 监听url变动
@@ -2552,10 +3543,11 @@
             if (videoLists.length > 0) {
                 videoLists.forEach(videoList => {
                     hideAdVideos(videoList);
+                    hideCourseVideos(videoList);
                     addBlurMask(videoList);
                 });
                 setupObserver();
-                createBlurToggleButton(); // 创建开关按钮
+                createSearchProtectConfigMenu(); // 创建搜索页防护配置菜单
             } else {
                 setTimeout(init, 500);
             }
