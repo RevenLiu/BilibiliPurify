@@ -2,7 +2,7 @@
 // @name         Bilibili Purify
 // @name:zh-CN   Bilibili纯粹化
 // @namespace    https://github.com/RevenLiu
-// @version      2.1.0
+// @version      2.1.1
 // @description  一个用于Bilibili平台的篡改猴脚本。以一种直接的方式抵抗商业化平台对人类大脑的利用。包含重定向首页、隐藏广告、隐藏推荐视频、隐藏评论区等功能，削弱平台/媒体对你心理的操控，恢复你对自己注意力和思考的主导权。
 // @author       RevenLiu
 // @license      MIT
@@ -45,7 +45,7 @@
     const __AUTHOR__   = 'RevenLiu';
     const __HOMEPAGE__ = 'https://github.com/RevenLiu/BilibiliPurify';
     const __LICENSE__  = 'MIT';
-    const __VERSION__  = '2.1.0';
+    const __VERSION__  = '2.1.1';
 
     
     try {
@@ -220,6 +220,8 @@
         'div.triple-oldfan-entry',
         //视频页平台认证文字
         'div.official-wrapper',
+        //视频页播放器下方广告
+        'div.video-resource-list',
         //播放器内弹幕点赞数量
         'div.bpx-player-dm-tip-like-num',
         //播放器内弹幕点赞图标
